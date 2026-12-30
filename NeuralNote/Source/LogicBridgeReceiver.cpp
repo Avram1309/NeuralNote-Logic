@@ -6,54 +6,24 @@
 #include "NnLogger.h"
 #include "PluginProcessor.h"
 
-#if JUCE_MAC
-#include <CoreFoundation/CoreFoundation.h>
-#endif
-
 namespace
 {
 constexpr int POLL_INTERVAL_MS = 200;
 constexpr int HEARTBEAT_EVERY_N_TICKS = 5; // 5 * 200 ms = 1000 ms
-
-#if JUCE_MAC
-void darwinNotificationCallback(CFNotificationCenterRef /*inCenter*/,
-                                void* inObserver,
-                                CFNotificationName /*inName*/,
-                                const void* /*inObject*/,
-                                CFDictionaryRef /*inUserInfo*/)
-{
-    if (auto* self = static_cast<LogicBridgeReceiver*>(inObserver)) {
-        self->scheduleAsyncPoll();
-    }
-}
-#endif
 } // namespace
 
 LogicBridgeReceiver::LogicBridgeReceiver(NeuralNoteAudioProcessor& inProcessor)
     : mProcessor(inProcessor)
 {
-#if JUCE_MAC
-    if (CFStringRef cf_name = CFStringCreateWithCString(
-            kCFAllocatorDefault, LogicBridgeQueue::DARWIN_NOTIFICATION_NAME, kCFStringEncodingUTF8)) {
-        CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),
-                                        this,
-                                        &darwinNotificationCallback,
-                                        cf_name,
-                                        nullptr,
-                                        CFNotificationSuspensionBehaviorDeliverImmediately);
-        CFRelease(cf_name);
-    }
-#endif
+    mDarwinObserver = std::make_unique<DarwinNotifyObserver>(
+        LogicBridgeQueue::DARWIN_NOTIFICATION_NAME, [this] { scheduleAsyncPoll(); });
 
     startTimer(POLL_INTERVAL_MS);
 }
 
 LogicBridgeReceiver::~LogicBridgeReceiver()
 {
-#if JUCE_MAC
-    CFNotificationCenterRemoveObserver(CFNotificationCenterGetDarwinNotifyCenter(), this, nullptr, nullptr);
-#endif
-
+    mDarwinObserver.reset();
     mAliveFlag->store(false);
     stopTimer();
 
