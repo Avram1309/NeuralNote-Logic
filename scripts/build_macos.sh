@@ -95,14 +95,14 @@ if command -v ninja >/dev/null 2>&1; then
 fi
 
 echo "Configuring CMake (${ARCH}, Release) in ${BUILD_DIR}..."
-cmake -B "${BUILD_DIR}" "${GENERATOR_OPTS[@]}" \
+cmake -B "${BUILD_DIR}" ${GENERATOR_OPTS[@]+"${GENERATOR_OPTS[@]}"} \
   -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_OSX_ARCHITECTURES="${ARCH}" \
   -DNEURALNOTE_ENABLE_ARA=ON \
-  "${METAL_OPTS[@]}"
+  ${METAL_OPTS[@]+"${METAL_OPTS[@]}"}
 
 echo "Building AU, VST3, Standalone, and NeuralNote Logic Bridge..."
-cmake --build "${BUILD_DIR}" --config Release \
+cmake --build "${BUILD_DIR}" --config Release --parallel \
   --target NeuralNote_AU NeuralNote_VST3 NeuralNote_Standalone NeuralNoteLogicBridge
 
 ARTEFACTS="${BUILD_DIR}/NeuralNote_artefacts/Release"

@@ -7,33 +7,42 @@
 #include "PluginProcessor.h"
 
 #if JUCE_MAC
-#include <dispatch/dispatch.h>
-#include <notify.h>
+#include <CoreFoundation/CoreFoundation.h>
 #endif
 
 namespace
 {
 constexpr int POLL_INTERVAL_MS = 200;
 constexpr int HEARTBEAT_EVERY_N_TICKS = 5; // 5 * 200 ms = 1000 ms
+
+#if JUCE_MAC
+void darwinNotificationCallback(CFNotificationCenterRef /*inCenter*/,
+                                void* inObserver,
+                                CFNotificationName /*inName*/,
+                                const void* /*inObject*/,
+                                CFDictionaryRef /*inUserInfo*/)
+{
+    if (auto* self = static_cast<LogicBridgeReceiver*>(inObserver)) {
+        self->scheduleAsyncPoll();
+    }
+}
+#endif
 } // namespace
 
 LogicBridgeReceiver::LogicBridgeReceiver(NeuralNoteAudioProcessor& inProcessor)
     : mProcessor(inProcessor)
 {
 #if JUCE_MAC
-    std::weak_ptr<std::atomic<bool>> weak_alive = mAliveFlag;
-    notify_register_dispatch(LogicBridgeQueue::DARWIN_NOTIFICATION_NAME,
-                             &mDarwinNotifyToken,
-                             dispatch_get_main_queue(),
-                             ^(int /*token*/) {
-                                 if (auto alive = weak_alive.lock(); alive && alive->load()) {
-                                     juce::MessageManager::callAsync([this, weak_alive] {
-                                         if (auto still_alive = weak_alive.lock(); still_alive && still_alive->load()) {
-                                             pollNow();
-                                         }
-                                     });
-                                 }
-                             });
+    if (CFStringRef cf_name = CFStringCreateWithCString(
+            kCFAllocatorDefault, LogicBridgeQueue::DARWIN_NOTIFICATION_NAME, kCFStringEncodingUTF8)) {
+        CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),
+                                        this,
+                                        &darwinNotificationCallback,
+                                        cf_name,
+                                        nullptr,
+                                        CFNotificationSuspensionBehaviorDeliverImmediately);
+        CFRelease(cf_name);
+    }
 #endif
 
     startTimer(POLL_INTERVAL_MS);
@@ -41,15 +50,12 @@ LogicBridgeReceiver::LogicBridgeReceiver(NeuralNoteAudioProcessor& inProcessor)
 
 LogicBridgeReceiver::~LogicBridgeReceiver()
 {
+#if JUCE_MAC
+    CFNotificationCenterRemoveObserver(CFNotificationCenterGetDarwinNotifyCenter(), this, nullptr, nullptr);
+#endif
+
     mAliveFlag->store(false);
     stopTimer();
-
-#if JUCE_MAC
-    if (mDarwinNotifyToken != -1) {
-        notify_cancel(mDarwinNotifyToken);
-        mDarwinNotifyToken = -1;
-    }
-#endif
 
     mQueue.clearActiveTargetIfOwned(mInstanceId);
 }
@@ -68,6 +74,16 @@ void LogicBridgeReceiver::notifyEditorActivated()
 void LogicBridgeReceiver::notifyEditorClosed()
 {
     mQueue.clearActiveTargetIfOwned(mInstanceId);
+}
+
+void LogicBridgeReceiver::scheduleAsyncPoll()
+{
+    std::weak_ptr<std::atomic<bool>> weak_alive = mAliveFlag;
+    juce::MessageManager::callAsync([this, weak_alive] {
+        if (auto alive = weak_alive.lock(); alive && alive->load()) {
+            pollNow();
+        }
+    });
 }
 
 void LogicBridgeReceiver::pollNow()

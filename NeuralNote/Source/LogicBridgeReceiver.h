@@ -29,6 +29,9 @@ public:
     /** Polls the queue immediately on the message thread. */
     void pollNow();
 
+    /** Schedules an async poll on JUCE's message thread (called from Darwin notify observer on macOS). */
+    void scheduleAsyncPoll();
+
     const juce::String& getInstanceId() const { return mInstanceId; }
 
 private:
@@ -41,10 +44,6 @@ private:
 
     int mHeartbeatTicks = 0;
     std::shared_ptr<std::atomic<bool>> mAliveFlag {std::make_shared<std::atomic<bool>>(true)};
-
-#if JUCE_MAC
-    int mDarwinNotifyToken = -1;
-#endif
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(LogicBridgeReceiver)
 };
