@@ -7,26 +7,21 @@
 struct DarwinNotifyObserver::Impl {
 #if defined(__APPLE__)
     std::function<void()> callback;
-#endif
-};
 
-namespace
-{
-#if defined(__APPLE__)
-void darwinNotifyThunk(CFNotificationCenterRef /*inCenter*/,
-                       void* inObserver,
-                       CFNotificationName /*inName*/,
-                       const void* /*inObject*/,
-                       CFDictionaryRef /*inUserInfo*/)
-{
-    if (auto* impl = static_cast<DarwinNotifyObserver::Impl*>(inObserver)) {
-        if (impl->callback != nullptr) {
-            impl->callback();
+    static void callbackThunk(CFNotificationCenterRef /*inCenter*/,
+                              void* inObserver,
+                              CFNotificationName /*inName*/,
+                              const void* /*inObject*/,
+                              CFDictionaryRef /*inUserInfo*/)
+    {
+        if (auto* impl = static_cast<Impl*>(inObserver)) {
+            if (impl->callback != nullptr) {
+                impl->callback();
+            }
         }
     }
-}
 #endif
-} // namespace
+};
 
 DarwinNotifyObserver::DarwinNotifyObserver(const char* inNotificationName, std::function<void()> inCallback)
     : mImpl(std::make_unique<Impl>())
@@ -38,7 +33,7 @@ DarwinNotifyObserver::DarwinNotifyObserver(const char* inNotificationName, std::
                 CFStringCreateWithCString(kCFAllocatorDefault, inNotificationName, kCFStringEncodingUTF8)) {
             CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),
                                             mImpl.get(),
-                                            &darwinNotifyThunk,
+                                            &Impl::callbackThunk,
                                             cf_name,
                                             nullptr,
                                             CFNotificationSuspensionBehaviorDeliverImmediately);
