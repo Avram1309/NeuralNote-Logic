@@ -7,8 +7,10 @@
 #include <algorithm>
 #include <cmath>
 
+#include "InstrumentInfo.h"
 #include "InstrumentSelection.h"
 #include "MeterScale.h"
+#include "MidiFileWriter.h"
 #include "NeuralNoteTooltips.h"
 #include "NNFileUtils.h"
 #include "NnFonts.h"
@@ -263,6 +265,9 @@ void Sidebar::_rebuildStrips()
 
         for (const InstrumentEntry& entry: entries) {
             auto strip = std::make_unique<InstrumentStrip>(*mProcessor.getInstrumentMixer(), entry.program);
+            strip->onDragMidi = [this](int inProgram, juce::Component* inSource) {
+                _startSingleInstrumentDrag(inProgram, inSource);
+            };
             mStripList.addAndMakeVisible(*strip);
             mStripList.strips.push_back(std::move(strip));
         }
@@ -275,6 +280,48 @@ void Sidebar::_rebuildStrips()
     }
 
     mStripList.setSize(mViewport.getWidth(), static_cast<int>(mStripList.strips.size()) * nn::metrics::stripHeight);
+}
+
+void Sidebar::_startSingleInstrumentDrag(int inProgram, juce::Component* inSourceComponent) const
+{
+    if (mProcessor.getState() != PopulatedAudioAndMidiRegions) {
+        return;
+    }
+
+    const juce::File temp_dir = NNFileUtils::getMidiDragDirectory();
+    if (!NNFileUtils::ensureDirectoryExists(temp_dir)) {
+        return;
+    }
+
+    const auto notes = MidiFileWriter::filterNotesForExport(
+        mProcessor.getTranscriptionManager()->getNoteEventVector(),
+        nullptr,
+        false,
+        inProgram);
+
+    if (notes.empty()) {
+        return;
+    }
+
+    const juce::String raw_source = mProcessor.getSourceAudioManager()->getDroppedFilename();
+    const juce::String source_prefix = raw_source.isNotEmpty() ? raw_source : juce::String("NNTranscription");
+    const juce::String inst_name =
+        juce::File::createLegalFileName(instrumentDisplayFor(inProgram).name).replaceCharacters(" ", "_");
+    const juce::File out_file = temp_dir.getChildFile(source_prefix + "_" + inst_name + ".mid");
+
+    MidiExportOptions options;
+    options.exportBpm = mProcessor.getValueTree().getProperty(NnId::ExportTempoId, 120.0);
+    options.startOffsetSeconds = mProcessor.getSourceAudioManager()->getExportStartOffsetSeconds();
+    options.overflowMode = MidiOverflowMode::ReuseChannels;
+    options.timeSigNumerator = mProcessor.getLatestHostTimeSigNumerator();
+    options.timeSigDenominator = mProcessor.getLatestHostTimeSigDenominator();
+    options.mergeMelodicToChannel1 = NnGlobalSettings::getMergeMidiToChannel1();
+
+    MidiFileWriter writer;
+    if (writer.writeMidiFile(notes, out_file, options)) {
+        juce::DragAndDropContainer::performExternalDragDropOfFiles(
+            {out_file.getFullPathName()}, false, inSourceComponent);
+    }
 }
 
 void Sidebar::_paintHeader(juce::Graphics& g, juce::Rectangle<int> inBounds) const

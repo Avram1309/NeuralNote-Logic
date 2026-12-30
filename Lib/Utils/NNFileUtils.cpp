@@ -42,6 +42,11 @@ juce::File getLogsDirectory()
     return getNeuralNoteDirectory().getChildFile("logs");
 }
 
+juce::File getLogicBridgeDirectory()
+{
+    return getNeuralNoteDirectory().getChildFile("bridge");
+}
+
 juce::File getMidiDragDirectory()
 {
     return juce::File::getSpecialLocation(juce::File::SpecialLocationType::tempDirectory).getChildFile("neuralnote");

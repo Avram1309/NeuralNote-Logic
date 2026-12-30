@@ -40,11 +40,42 @@ public:
     /** Driven by the sidebar's vblank, which is what holds the one clock every meter shares. */
     void updateMeter(float inLevelDb, float inDtSeconds) { mMeter.setLevelDb(inLevelDb, inDtSeconds); }
 
+    /** Triggered on mouseDown of the per-instrument MIDI drag button. */
+    std::function<void(int, juce::Component*)> onDragMidi;
+
     void paint(juce::Graphics& g) override;
 
     void resized() override;
 
 private:
+    class DragButton final : public NnFlatButton
+    {
+    public:
+        using NnFlatButton::NnFlatButton;
+        std::function<void(juce::Component*)> onPressStart;
+
+        void mouseDown(const juce::MouseEvent& inEvent) override
+        {
+            NnFlatButton::mouseDown(inEvent);
+            if (isEnabled() && onPressStart != nullptr) {
+                onPressStart(this);
+                setState(buttonNormal);
+            }
+        }
+
+        void mouseEnter(const juce::MouseEvent& inEvent) override
+        {
+            NnFlatButton::mouseEnter(inEvent);
+            setMouseCursor(isEnabled() ? juce::MouseCursor::DraggingHandCursor : juce::MouseCursor::NormalCursor);
+        }
+
+        void mouseExit(const juce::MouseEvent& inEvent) override
+        {
+            NnFlatButton::mouseExit(inEvent);
+            setMouseCursor(juce::MouseCursor::ParentCursor);
+        }
+    };
+
     /** Re-derives the fader's colours and the strip's muted opacity. */
     void _updateAppearance();
 
@@ -54,6 +85,7 @@ private:
     InstrumentEntry mEntry;
     bool mTranscriptionFinished = false;
 
+    DragButton mDragMidiButton {"Drag MIDI"};
     NnFlatButton mMuteButton {"M"};
     NnFlatButton mSoloButton {"S"};
     NnFlatSlider mFader;

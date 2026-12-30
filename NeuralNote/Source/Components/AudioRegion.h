@@ -27,7 +27,17 @@ public:
 
     void mouseDown(const juce::MouseEvent& e) override;
 
+    void mouseDrag(const juce::MouseEvent& e) override;
+
+    void mouseUp(const juce::MouseEvent& e) override;
+
     void setZoomLevel(double inZoomLevel);
+
+    bool hasTrimSelection() const { return mHasTrimSelection && (mTrimEndSec - mTrimStartSec) >= 0.05; }
+    std::pair<double, double> getTrimSelection() const { return {mTrimStartSec, mTrimEndSec}; }
+    void clearTrimSelection();
+
+    std::function<void()> onTrimSelectionChanged;
 
     /**
      * Draws each bar mirrored about the centre line, at max(|min|, |max|), instead of spanning the
@@ -78,6 +88,12 @@ private:
     int mLastPlayheadX = 0;
     bool mIsFileOver = false;
     bool mSymmetricBars = true;
+
+    bool mIsSelectingTrim = false;
+    bool mHasTrimSelection = false;
+    double mTrimAnchorSec = 0.0;
+    double mTrimStartSec = 0.0;
+    double mTrimEndSec = 0.0;
 };
 
 #endif // AudioRegion_h

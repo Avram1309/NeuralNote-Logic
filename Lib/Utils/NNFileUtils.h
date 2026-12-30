@@ -38,6 +38,9 @@ juce::File getCrashReportsDirectory();
 /** <NeuralNote>/logs, where NnLogger writes. */
 juce::File getLogsDirectory();
 
+/** <NeuralNote>/bridge, where Logic Pro Shift+W bridge IPC requests live. */
+juce::File getLogicBridgeDirectory();
+
 /** <temp>/neuralnote, for the file a MIDI drag hands the OS and nothing longer. */
 juce::File getMidiDragDirectory();
 

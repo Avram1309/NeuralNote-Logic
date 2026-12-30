@@ -14,8 +14,13 @@
 #include "SourceAudioManager.h"
 #include "ParameterHelpers.h"
 #include "TranscriptionManager.h"
+#include "LogicBridgeReceiver.h"
 #include "NnId.h"
 #include "NnLook.h"
+
+#if JucePlugin_Enable_ARA
+#include "NeuralNoteARA.h"
+#endif
 
 class NeuralNoteMainView;
 class NeuralNoteEditor;
@@ -32,7 +37,11 @@ class NeuralNoteEditor;
  */
 enum State { EmptyAudioAndMidiRegions = 0, Recording, AudioLoaded, Processing, Paused, PopulatedAudioAndMidiRegions };
 
-class NeuralNoteAudioProcessor : public PluginHelpers::ProcessorBase
+class NeuralNoteAudioProcessor
+    : public PluginHelpers::ProcessorBase
+#if JucePlugin_Enable_ARA
+    , public juce::AudioProcessorARAExtension
+#endif
 {
 public:
     NeuralNoteAudioProcessor();
@@ -41,6 +50,8 @@ public:
 
     void prepareToPlay(double sampleRate, int samplesPerBlock) override;
 
+    void releaseResources() override;
+
     void processBlock(AudioBuffer<float>&, MidiBuffer&) override;
 
     AudioProcessorEditor* createEditor() override;
@@ -48,6 +59,11 @@ public:
     void getStateInformation(MemoryBlock& destData) override;
 
     void setStateInformation(const void* data, int sizeInBytes) override;
+
+#if JucePlugin_Enable_ARA
+    juce::AudioProcessorARAExtension* getARAClientExtensions() override { return this; }
+    bool syncFromARA(const std::vector<juce::ARAPlaybackRegion*>& inPreferredRegions = {});
+#endif
 
     State getState() const { return mState.load(); }
 
@@ -109,6 +125,13 @@ public:
 
     InstrumentMixer* getInstrumentMixer() const;
 
+    LogicBridgeReceiver* getLogicBridgeReceiver() const;
+
+    double getLatestHostBpm() const { return mLatestHostBpm.load(); }
+    int getLatestHostTimeSigNumerator() const { return mLatestHostTimeSigNumerator.load(); }
+    int getLatestHostTimeSigDenominator() const { return mLatestHostTimeSigDenominator.load(); }
+    void syncExportTempoToHost();
+
     float getParameterValue(ParameterHelpers::ParamIdEnum inParamId) const;
 
     NeuralNoteMainView* getNeuralNoteMainView() const;
@@ -125,6 +148,8 @@ private:
     static ValueTree _createDefaultValueTree();
 
     void _updateValueTree(const ValueTree& inNewState);
+
+    void _updateHostTransportInfo();
 
     // First, so everything below can log while it is built and torn down.
     SharedResourcePointer<NnLogger> mLogger;
@@ -153,8 +178,13 @@ private:
 
     std::atomic<State> mState = EmptyAudioAndMidiRegions;
 
+    std::atomic<double> mLatestHostBpm {0.0};
+    std::atomic<int> mLatestHostTimeSigNumerator {4};
+    std::atomic<int> mLatestHostTimeSigDenominator {4};
+
     std::unique_ptr<SourceAudioManager> mSourceAudioManager;
     std::unique_ptr<Player> mPlayer;
     std::unique_ptr<TranscriptionManager> mTranscriptionManager;
     std::unique_ptr<InstrumentMixer> mInstrumentMixer;
+    std::unique_ptr<LogicBridgeReceiver> mLogicBridgeReceiver;
 };

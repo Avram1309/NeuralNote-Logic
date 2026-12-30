@@ -1,12 +1,17 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
 
+#include "NNFileUtils.h"
 #include "NnGlobalSettings.h"
 #include "NnLogger.h"
 #include "NnLook.h"
 
 NeuralNoteEditor::NeuralNoteEditor(NeuralNoteAudioProcessor& p)
     : AudioProcessorEditor(&p)
+#if JucePlugin_Enable_ARA
+    , AudioProcessorEditorARAExtension(&p)
+#endif
+    , mProcessor(p)
 {
     NnLogger::write(NnLogger::Level::Debug, "NeuralNoteEditor: opened");
 
@@ -24,10 +29,41 @@ NeuralNoteEditor::NeuralNoteEditor(NeuralNoteAudioProcessor& p)
 
     mPersistedScale = NnGlobalSettings::getEditorScale();
     _setScale(mPersistedScale);
+
+    if (auto* bridge = mProcessor.getLogicBridgeReceiver()) {
+        bridge->notifyEditorActivated();
+    }
+
+#if JucePlugin_Enable_ARA
+    if (isARAEditorView()) {
+        if (auto* editor_view = getARAEditorView()) {
+            editor_view->addListener(this);
+            if (mProcessor.getState() == EmptyAudioAndMidiRegions) {
+                std::vector<juce::ARAPlaybackRegion*> regions;
+                for (auto* region: editor_view->getViewSelection().getPlaybackRegions()) {
+                    regions.push_back(static_cast<juce::ARAPlaybackRegion*>(region));
+                }
+                _triggerAraAutoSync(regions);
+            }
+        }
+    }
+#endif
 }
 
 NeuralNoteEditor::~NeuralNoteEditor()
 {
+#if JucePlugin_Enable_ARA
+    if (isARAEditorView()) {
+        if (auto* editor_view = getARAEditorView()) {
+            editor_view->removeListener(this);
+        }
+    }
+#endif
+
+    if (auto* bridge = mProcessor.getLogicBridgeReceiver()) {
+        bridge->notifyEditorClosed();
+    }
+
     // The standalone's native-frame drags never reach mConstrainer.onResizeEnd, so closing the
     // window is where the size they ended at gets stored. First, before the teardown below.
     _persistScale();
@@ -105,3 +141,41 @@ void NeuralNoteEditor::_persistScale()
     mPersistedScale = mScale;
     NnGlobalSettings::setEditorScale(mScale);
 }
+
+#if JucePlugin_Enable_ARA
+void NeuralNoteEditor::onNewSelection(const juce::ARAViewSelection& inViewSelection)
+{
+    if (mProcessor.getState() != EmptyAudioAndMidiRegions) {
+        return;
+    }
+
+    const auto selected = inViewSelection.getPlaybackRegions();
+    if (!selected.empty()) {
+        std::vector<juce::ARAPlaybackRegion*> regions;
+        regions.reserve(selected.size());
+        for (auto* region: selected) {
+            regions.push_back(static_cast<juce::ARAPlaybackRegion*>(region));
+        }
+        _triggerAraAutoSync(regions);
+    }
+}
+
+void NeuralNoteEditor::_triggerAraAutoSync(const std::vector<juce::ARAPlaybackRegion*>& inRegions)
+{
+    juce::Component::SafePointer<NeuralNoteEditor> safe_this(this);
+    juce::MessageManager::callAsync([safe_this, inRegions] {
+        if (safe_this == nullptr || safe_this->mProcessor.getState() != EmptyAudioAndMidiRegions) {
+            return;
+        }
+
+        if (safe_this->mProcessor.syncFromARA(inRegions)) {
+            if (auto* main_view = safe_this->getMainView()) {
+                main_view->repaintPianoRoll();
+            }
+            if (NnGlobalSettings::getAutoTranscribeOnImport() && NNFileUtils::isAnyModelInstalled()) {
+                safe_this->mProcessor.getTranscriptionManager()->startTranscription();
+            }
+        }
+    });
+}
+#endif

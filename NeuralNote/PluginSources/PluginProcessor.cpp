@@ -17,12 +17,15 @@ NeuralNoteAudioProcessor::NeuralNoteAudioProcessor()
 
     // After mPlayer: it pushes every fader it holds into that player's synth.
     mInstrumentMixer = std::make_unique<InstrumentMixer>(this);
+    mLogicBridgeReceiver = std::make_unique<LogicBridgeReceiver>(*this);
 
     NnLogger::write(NnLogger::Level::Info, "NeuralNoteAudioProcessor: instance created");
 }
 
 NeuralNoteAudioProcessor::~NeuralNoteAudioProcessor()
 {
+    mLogicBridgeReceiver.reset();
+
     // A host deletes every instance before it unloads the binary.
     ComputeDevices::waitForBackgroundWork();
 
@@ -37,11 +40,56 @@ void NeuralNoteAudioProcessor::prepareToPlay(double sampleRate, int samplesPerBl
 
     mSourceAudioManager->prepareToPlay(sampleRate, samplesPerBlock);
     mPlayer->prepareToPlay(sampleRate, samplesPerBlock);
+
+#if JucePlugin_Enable_ARA
+    prepareToPlayForARA(sampleRate, samplesPerBlock, getMainBusNumOutputChannels(), getProcessingPrecision());
+#endif
+}
+
+void NeuralNoteAudioProcessor::releaseResources()
+{
+#if JucePlugin_Enable_ARA
+    releaseResourcesForARA();
+#endif
+}
+
+void NeuralNoteAudioProcessor::_updateHostTransportInfo()
+{
+    auto* playhead = getPlayHead();
+    if (playhead == nullptr) {
+        return;
+    }
+
+    const auto position = playhead->getPosition();
+    if (!position.hasValue()) {
+        return;
+    }
+
+    if (const auto bpm = position->getBpm(); bpm.hasValue() && *bpm >= 20.0 && *bpm <= 999.0) {
+        mLatestHostBpm.store(*bpm, std::memory_order_relaxed);
+    }
+
+    if (const auto sig = position->getTimeSignature();
+        sig.hasValue() && sig->numerator > 0 && sig->denominator > 0) {
+        mLatestHostTimeSigNumerator.store(sig->numerator, std::memory_order_relaxed);
+        mLatestHostTimeSigDenominator.store(sig->denominator, std::memory_order_relaxed);
+    }
 }
 
 void NeuralNoteAudioProcessor::processBlock(AudioBuffer<float>& buffer, MidiBuffer& midiMessages)
 {
+    _updateHostTransportInfo();
+
+#if JucePlugin_Enable_ARA
+    if (isBoundToARA()) {
+        const auto rt = isNonRealtime() ? juce::AudioProcessor::Realtime::no : juce::AudioProcessor::Realtime::yes;
+        processBlockForARA(buffer, rt, getPlayHead());
+    } else {
+        mSourceAudioManager->processBlock(buffer);
+    }
+#else
     mSourceAudioManager->processBlock(buffer);
+#endif
 
     auto is_mute = mParams[ParameterHelpers::MuteId]->getValue() > 0.5f;
 
@@ -170,6 +218,74 @@ InstrumentMixer* NeuralNoteAudioProcessor::getInstrumentMixer() const
     return mInstrumentMixer.get();
 }
 
+LogicBridgeReceiver* NeuralNoteAudioProcessor::getLogicBridgeReceiver() const
+{
+    return mLogicBridgeReceiver.get();
+}
+
+void NeuralNoteAudioProcessor::syncExportTempoToHost()
+{
+    const double bpm = mLatestHostBpm.load(std::memory_order_relaxed);
+    if (bpm >= 20.0 && bpm <= 999.0) {
+        mValueTree.setProperty(NnId::ExportTempoId, bpm, nullptr);
+    }
+}
+
+#if JucePlugin_Enable_ARA
+bool NeuralNoteAudioProcessor::syncFromARA(const std::vector<juce::ARAPlaybackRegion*>& inPreferredRegions)
+{
+    if (!isBoundToARA()) {
+        return false;
+    }
+
+    std::vector<juce::ARAPlaybackRegion*> regions = inPreferredRegions;
+    if (regions.empty()) {
+        if (auto* editor_view = getEditorView()) {
+            const auto selected = editor_view->getViewSelection().getPlaybackRegions();
+            for (auto* region: selected) {
+                regions.push_back(static_cast<juce::ARAPlaybackRegion*>(region));
+            }
+        }
+    }
+
+    if (regions.empty()) {
+        if (auto* playback_renderer = getPlaybackRenderer()) {
+            const auto attached = playback_renderer->getPlaybackRegions();
+            regions.assign(attached.begin(), attached.end());
+        }
+    }
+
+    if (regions.empty()) {
+        if (auto* doc_controller = getDocumentController()) {
+            for (auto* sequence: doc_controller->getDocument()->getRegionSequences()) {
+                for (auto* region: sequence->getPlaybackRegions()) {
+                    regions.push_back(static_cast<juce::ARAPlaybackRegion*>(region));
+                }
+            }
+        }
+    }
+
+    juce::AudioBuffer<float> buffer;
+    double sample_rate = 0.0;
+    juce::String name;
+    double bar_offset_sec = 0.0;
+    double bpm = 0.0;
+
+    if (!NeuralNoteARADocumentController::extractAudioForRegions(
+            regions, buffer, sample_rate, name, bar_offset_sec, bpm)) {
+        return false;
+    }
+
+    if (getState() == Recording) {
+        mSourceAudioManager->stopRecording();
+    } else if (getState() == Processing) {
+        mTranscriptionManager->discardTranscription();
+    }
+
+    return mSourceAudioManager->loadFromBuffer(buffer, sample_rate, name, bar_offset_sec, bpm);
+}
+#endif
+
 float NeuralNoteAudioProcessor::getParameterValue(ParameterHelpers::ParamIdEnum inParamId) const
 {
     return ParameterHelpers::getUnmappedParamValue(mParams[inParamId]);
@@ -247,3 +363,10 @@ AudioProcessor* JUCE_CALLTYPE createPluginFilter()
 {
     return new NeuralNoteAudioProcessor();
 }
+
+#if JucePlugin_Enable_ARA
+const ARA::ARAFactory* JUCE_CALLTYPE createARAFactory()
+{
+    return juce::ARADocumentControllerSpecialisation::createARAFactory<NeuralNoteARADocumentController>();
+}
+#endif

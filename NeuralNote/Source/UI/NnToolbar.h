@@ -32,6 +32,12 @@ public:
     /** Re-derives which controls are live. */
     void updateEnablements();
 
+    void mouseDown(const juce::MouseEvent& inEvent) override;
+
+    void setHasTrimSelection(bool inHasSelection);
+
+    std::function<void()> onCropRequested;
+
     NnFlatButton& getClearButton() { return mClearButton; }
 
 private:
@@ -45,11 +51,14 @@ private:
     NeuralNoteAudioProcessor& mProcessor;
 
     std::unique_ptr<NumericTextEditor<double>> mTempoEditor;
+    NnFlatButton mAraSyncButton {"ARA Sync"};
+    NnFlatButton mCropButton {"Crop"};
     NnFlatButton mExportButton {"Export MIDI out"};
     MidiFileDrag mDragButton;
     NnFlatButton mClearButton {"Clear"};
 
     juce::Rectangle<int> mTempoPill;
+    bool mHasTrimSelection = false;
 
     MidiFileWriter mMidiFileWriter;
     std::shared_ptr<juce::FileChooser> mFileChooser;

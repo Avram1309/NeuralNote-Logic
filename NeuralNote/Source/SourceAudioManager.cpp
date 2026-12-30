@@ -106,8 +106,22 @@ void SourceAudioManager::processBlock(const AudioBuffer<float>& inBuffer)
             _tryCaptureHostTimeline();
         }
 
+        auto write_with_offline_retry = [this](juce::AudioFormatWriter::ThreadedWriter* inWriter,
+                                                 const float* const* inChannels,
+                                                 int inNumSamples) {
+            bool ok = inWriter->write(inChannels, inNumSamples);
+            if (!ok && mProcessor->isNonRealtime()) {
+                for (int attempt = 0; attempt < 50 && !ok; ++attempt) {
+                    juce::Thread::sleep(1);
+                    ok = inWriter->write(inChannels, inNumSamples);
+                }
+            }
+            return ok;
+        };
+
         // Write incoming audio to file at native sample rate
-        bool result = mThreadedWriter->write(inBuffer.getArrayOfReadPointers(), inBuffer.getNumSamples());
+        bool result = write_with_offline_retry(
+            mThreadedWriter.get(), inBuffer.getArrayOfReadPointers(), inBuffer.getNumSamples());
         jassertquiet(result);
         mNumSamplesAcquired += static_cast<unsigned long long>(inBuffer.getNumSamples());
 
@@ -119,8 +133,8 @@ void SourceAudioManager::processBlock(const AudioBuffer<float>& inBuffer)
         jassert(num_samples_down <= mInternalDownsampledBuffer.getNumSamples());
 
         // Write downsampled audio to file at downsampled sample rate
-        bool result_down =
-            mThreadedWriterDown->write(mInternalDownsampledBuffer.getArrayOfReadPointers(), num_samples_down);
+        bool result_down = write_with_offline_retry(
+            mThreadedWriterDown.get(), mInternalDownsampledBuffer.getArrayOfReadPointers(), num_samples_down);
         jassertquiet(result_down);
 
         mNumSamplesAcquiredDown += static_cast<unsigned long long>(num_samples_down);
@@ -331,6 +345,7 @@ bool SourceAudioManager::onFileDrop(const File& inFile)
 
         mExportStartOffsetSeconds = 0.0;
         mHostBpm = 0.0;
+        mProcessor->syncExportTempoToHost();
 
         auto& tree = mProcessor->getValueTree();
         tree.setPropertyExcludingListener(this, NnId::SourceAudioNativeSrPathId, inFile.getFullPathName(), nullptr);
@@ -347,6 +362,246 @@ bool SourceAudioManager::onFileDrop(const File& inFile)
         jassertfalse;
     }
 
+    return true;
+}
+
+File SourceAudioManager::_makeUniqueRecordingFile(const String& inSuffix) const
+{
+    const String prefix = NNFileUtils::RECORDING_FILENAME_PREFIX;
+    const String timestamp = Time::getCurrentTime().formatted("%Y-%m-%d_%H-%M-%S");
+    File candidate = mRecordingsDir.getChildFile(prefix + timestamp + inSuffix + ".wav");
+    size_t i = 1;
+    while (candidate.existsAsFile()) {
+        candidate = mRecordingsDir.getChildFile(prefix + timestamp + inSuffix + "_" + String(i) + ".wav");
+        ++i;
+    }
+    return candidate;
+}
+
+bool SourceAudioManager::loadFromBuffer(const AudioBuffer<float>& inBuffer,
+                                        double inSampleRate,
+                                        const String& inDisplayName,
+                                        double inExportStartOffsetSeconds,
+                                        double inKnownBpm)
+{
+    if (inBuffer.getNumChannels() <= 0 || inBuffer.getNumSamples() <= 0 || inSampleRate <= 0.0) {
+        return false;
+    }
+
+    const State state = mProcessor->getState();
+    if (state == Recording || state == Processing) {
+        return false;
+    }
+
+    if (!NNFileUtils::ensureDirectoryExists(mRecordingsDir)) {
+        NnLogger::write(NnLogger::Level::Error, "SourceAudioManager: Could not create recordings directory.");
+        return false;
+    }
+
+    // Copy input before clear(), since callers may alias mSourceAudio or a member buffer.
+    AudioBuffer<float> buffer_copy;
+    buffer_copy.makeCopyOf(inBuffer);
+
+    mProcessor->clear();
+
+    const File temp_wav = _makeUniqueRecordingFile("_import");
+    {
+        WavAudioFormat format;
+        std::unique_ptr<OutputStream> stream = std::make_unique<FileOutputStream>(temp_wav);
+        auto writer = format.createWriterFor(stream,
+                                             AudioFormatWriterOptions()
+                                                 .withSampleRate(inSampleRate)
+                                                 .withNumChannels(std::min(buffer_copy.getNumChannels(), 2))
+                                                 .withBitsPerSample(24));
+        if (writer == nullptr || !writer->writeFromAudioSampleBuffer(buffer_copy, 0, buffer_copy.getNumSamples())) {
+            temp_wav.deleteFile();
+            NnLogger::write(NnLogger::Level::Error, "SourceAudioManager: Failed to write backing WAV for buffer load.");
+            return false;
+        }
+    }
+
+    mFilesToDelete.push_back(temp_wav);
+    mSourceFile = temp_wav;
+
+    AudioUtils::resampleBufferToMono(
+        buffer_copy, mDownsampledSourceAudio, inSampleRate, TRANSCRIPTION_SAMPLE_RATE);
+
+    if (!juce::exactlyEqual(inSampleRate, mSampleRate)) {
+        AudioBuffer<float> resampled;
+        AudioUtils::resampleBuffer(buffer_copy, resampled, inSampleRate, mSampleRate);
+        mSourceAudio = std::move(resampled);
+        mSourceAudioSampleRate = mSampleRate;
+    } else {
+        mSourceAudio = std::move(buffer_copy);
+        mSourceAudioSampleRate = inSampleRate;
+    }
+
+    mNumSamplesAcquiredDown = static_cast<unsigned long long>(mDownsampledSourceAudio.getNumSamples());
+    mNumSamplesAcquired = static_cast<unsigned long long>(mSourceAudio.getNumSamples());
+    mDuration = static_cast<double>(mNumSamplesAcquiredDown) / TRANSCRIPTION_SAMPLE_RATE;
+    mDroppedFilename = inDisplayName;
+    mExportStartOffsetSeconds = std::max(0.0, inExportStartOffsetSeconds);
+
+    if (inKnownBpm > 0.0) {
+        mHostBpm = inKnownBpm;
+        mProcessor->getValueTree().setProperty(NnId::ExportTempoId, inKnownBpm, nullptr);
+    } else {
+        mHostBpm = 0.0;
+        mProcessor->syncExportTempoToHost();
+    }
+
+    auto& tree = mProcessor->getValueTree();
+    tree.setPropertyExcludingListener(this, NnId::SourceAudioNativeSrPathId, temp_wav.getFullPathName(), nullptr);
+
+    mWaveformPeaks.buildFrom(
+        {mDownsampledSourceAudio.getReadPointer(0), static_cast<size_t>(mDownsampledSourceAudio.getNumSamples())});
+    sendChangeMessage();
+    mProcessor->setStateToAudioLoaded();
+    return true;
+}
+
+bool SourceAudioManager::onFilesDrop(const StringArray& inFilePaths)
+{
+    Array<File> existing_files;
+    for (const auto& path: inFilePaths) {
+        const File file(path);
+        if (file.existsAsFile()) {
+            existing_files.add(file);
+        }
+    }
+
+    if (existing_files.isEmpty()) {
+        return false;
+    }
+
+    if (existing_files.size() == 1) {
+        return onFileDrop(existing_files[0]);
+    }
+
+    AudioBuffer<float> combined;
+    double target_sr = 0.0;
+    int target_channels = 0;
+
+    for (const auto& file: existing_files) {
+        AudioBuffer<float> part;
+        double part_sr = 0.0;
+        if (!AudioUtils::loadAudioFile(file, part, part_sr) || part.getNumSamples() <= 0) {
+            continue;
+        }
+
+        if (target_sr <= 0.0) {
+            target_sr = part_sr;
+            target_channels = std::min(part.getNumChannels(), 2);
+            combined.setSize(target_channels, part.getNumSamples());
+            for (int ch = 0; ch < target_channels; ++ch) {
+                const int src_ch = std::min(ch, part.getNumChannels() - 1);
+                combined.copyFrom(ch, 0, part, src_ch, 0, part.getNumSamples());
+            }
+            continue;
+        }
+
+        if (!juce::exactlyEqual(part_sr, target_sr)) {
+            AudioBuffer<float> resampled;
+            AudioUtils::resampleBuffer(part, resampled, part_sr, target_sr);
+            part = std::move(resampled);
+        }
+
+        const int offset = combined.getNumSamples();
+        const int part_samples = part.getNumSamples();
+        combined.setSize(target_channels, offset + part_samples, true, true, false);
+        for (int ch = 0; ch < target_channels; ++ch) {
+            const int src_ch = std::min(ch, part.getNumChannels() - 1);
+            combined.copyFrom(ch, offset, part, src_ch, 0, part_samples);
+        }
+    }
+
+    if (combined.getNumSamples() <= 0 || target_sr <= 0.0) {
+        return false;
+    }
+
+    const String label = existing_files[0].getFileNameWithoutExtension() + " (+"
+                         + String(existing_files.size() - 1) + ")";
+    return loadFromBuffer(combined, target_sr, label);
+}
+
+bool SourceAudioManager::cropLoadedAudio(double inStartSec, double inEndSec)
+{
+    if (!mProcessor->canPlay() || mProcessor->getState() == Processing) {
+        return false;
+    }
+
+    const double duration = mDuration.load();
+    const double start_sec = juce::jlimit(0.0, duration, inStartSec);
+    const double end_sec = juce::jlimit(0.0, duration, inEndSec);
+    if (end_sec - start_sec < 0.05) {
+        return false;
+    }
+
+    if (!NNFileUtils::ensureDirectoryExists(mRecordingsDir)) {
+        return false;
+    }
+
+    const int src_start = juce::jlimit(
+        0, mSourceAudio.getNumSamples(), static_cast<int>(std::floor(start_sec * mSourceAudioSampleRate)));
+    const int src_end = juce::jlimit(
+        src_start, mSourceAudio.getNumSamples(), static_cast<int>(std::ceil(end_sec * mSourceAudioSampleRate)));
+    const int src_len = src_end - src_start;
+
+    const int down_start = juce::jlimit(
+        0, mDownsampledSourceAudio.getNumSamples(), static_cast<int>(std::floor(start_sec * TRANSCRIPTION_SAMPLE_RATE)));
+    const int down_end = juce::jlimit(
+        down_start, mDownsampledSourceAudio.getNumSamples(), static_cast<int>(std::ceil(end_sec * TRANSCRIPTION_SAMPLE_RATE)));
+    const int down_len = down_end - down_start;
+
+    if (src_len <= 0 || down_len <= 0) {
+        return false;
+    }
+
+    AudioBuffer<float> cropped_source(mSourceAudio.getNumChannels(), src_len);
+    for (int ch = 0; ch < mSourceAudio.getNumChannels(); ++ch) {
+        cropped_source.copyFrom(ch, 0, mSourceAudio, ch, src_start, src_len);
+    }
+
+    AudioBuffer<float> cropped_down(1, down_len);
+    cropped_down.copyFrom(0, 0, mDownsampledSourceAudio, 0, down_start, down_len);
+
+    const File temp_wav = _makeUniqueRecordingFile("_crop");
+    {
+        WavAudioFormat format;
+        std::unique_ptr<OutputStream> stream = std::make_unique<FileOutputStream>(temp_wav);
+        auto writer = format.createWriterFor(stream,
+                                             AudioFormatWriterOptions()
+                                                 .withSampleRate(mSourceAudioSampleRate)
+                                                 .withNumChannels(std::min(cropped_source.getNumChannels(), 2))
+                                                 .withBitsPerSample(24));
+        if (writer == nullptr || !writer->writeFromAudioSampleBuffer(cropped_source, 0, cropped_source.getNumSamples())) {
+            temp_wav.deleteFile();
+            NnLogger::write(NnLogger::Level::Error, "SourceAudioManager: Failed to write cropped WAV.");
+            return false;
+        }
+    }
+
+    // Clear existing transcription first so stale notes are never drawn over the cropped clip.
+    mProcessor->clearTranscription();
+
+    // Clear peaks before replacing mDownsampledSourceAudio.
+    mWaveformPeaks.clear();
+    mSourceAudio = std::move(cropped_source);
+    mDownsampledSourceAudio = std::move(cropped_down);
+    mNumSamplesAcquired = static_cast<unsigned long long>(mSourceAudio.getNumSamples());
+    mNumSamplesAcquiredDown = static_cast<unsigned long long>(mDownsampledSourceAudio.getNumSamples());
+    mDuration = static_cast<double>(mNumSamplesAcquiredDown) / TRANSCRIPTION_SAMPLE_RATE;
+
+    mFilesToDelete.push_back(temp_wav);
+    mSourceFile = temp_wav;
+
+    auto& tree = mProcessor->getValueTree();
+    tree.setPropertyExcludingListener(this, NnId::SourceAudioNativeSrPathId, temp_wav.getFullPathName(), nullptr);
+
+    mWaveformPeaks.buildFrom(
+        {mDownsampledSourceAudio.getReadPointer(0), static_cast<size_t>(mDownsampledSourceAudio.getNumSamples())});
+    sendChangeMessage();
+    mProcessor->setStateToAudioLoaded();
     return true;
 }
 

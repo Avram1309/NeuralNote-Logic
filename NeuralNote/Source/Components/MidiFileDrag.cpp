@@ -5,6 +5,7 @@
 #include "MidiFileDrag.h"
 
 #include "NnFonts.h"
+#include "NnGlobalSettings.h"
 #include "NnIcons.h"
 #include "NnLogger.h"
 #include "NnLook.h"
@@ -54,16 +55,28 @@ void MidiFileDrag::mouseDown(const juce::MouseEvent& inEvent)
 
     const auto out_file = mTempDirectory.getChildFile(
         NNFileUtils::getMidiExportFileName(mProcessor->getSourceAudioManager()->getDroppedFilename()));
-    const double export_bpm = mProcessor->getValueTree().getProperty(NnId::ExportTempoId, 120.0);
-    const auto overflow_mode = static_cast<MidiOverflowMode>(static_cast<int>(mProcessor->getValueTree().getProperty(
-        NnId::MidiOverflowModeId, static_cast<int>(MidiOverflowMode::ReuseChannels))));
-
-    const bool success = mMidiFileWriter.writeMidiFile(
+    const auto* mixer = mProcessor->getInstrumentMixer();
+    const auto notes = MidiFileWriter::filterNotesForExport(
         mProcessor->getTranscriptionManager()->getNoteEventVector(),
-        out_file,
-        export_bpm,
-        mProcessor->getSourceAudioManager()->getExportStartOffsetSeconds(),
-        overflow_mode);
+        [mixer](int inProgram) { return mixer == nullptr || mixer->isAudible(inProgram); },
+        NnGlobalSettings::getExportActiveInstrumentsOnly());
+
+    if (notes.empty()) {
+        juce::NativeMessageBox::showMessageBoxAsync(
+            juce::MessageBoxIconType::NoIcon, "Nothing to export", "All instruments are muted or empty.");
+        return;
+    }
+
+    MidiExportOptions options;
+    options.exportBpm = mProcessor->getValueTree().getProperty(NnId::ExportTempoId, 120.0);
+    options.startOffsetSeconds = mProcessor->getSourceAudioManager()->getExportStartOffsetSeconds();
+    options.overflowMode = static_cast<MidiOverflowMode>(static_cast<int>(mProcessor->getValueTree().getProperty(
+        NnId::MidiOverflowModeId, static_cast<int>(MidiOverflowMode::ReuseChannels))));
+    options.timeSigNumerator = mProcessor->getLatestHostTimeSigNumerator();
+    options.timeSigDenominator = mProcessor->getLatestHostTimeSigDenominator();
+    options.mergeMelodicToChannel1 = NnGlobalSettings::getMergeMidiToChannel1();
+
+    const bool success = mMidiFileWriter.writeMidiFile(notes, out_file, options);
 
     if (!success) {
         NnLogger::write(NnLogger::Level::Error, "MidiFileDrag: Could not create the midi file.");

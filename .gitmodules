@@ -11,3 +11,7 @@
 [submodule "ggml-static"]
 	path = ThirdParty/ggml-static
 	url = https://github.com/DamRsn/ggml-static.git
+[submodule "ThirdParty/ARA_SDK"]
+	path = ThirdParty/ARA_SDK
+	url = https://github.com/Celemony/ARA_SDK.git
+	branch = main

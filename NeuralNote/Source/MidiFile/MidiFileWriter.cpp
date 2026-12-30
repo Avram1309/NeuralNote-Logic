@@ -27,7 +27,9 @@ constexpr int DRUM_KIT_PROGRAM = 0;
 constexpr int TRACK_NAME_META_EVENT = 3;
 } // namespace
 
-MidiChannelMap buildChannelMap(const std::vector<NoteEvent>& inNoteEvents, MidiOverflowMode inMode)
+MidiChannelMap buildChannelMap(const std::vector<NoteEvent>& inNoteEvents,
+                               MidiOverflowMode inMode,
+                               bool inMergeMelodicToChannel1)
 {
     std::map<int, size_t> note_counts;
     for (const auto& note: inNoteEvents) {
@@ -44,32 +46,39 @@ MidiChannelMap buildChannelMap(const std::vector<NoteEvent>& inNoteEvents, MidiO
 
     MidiChannelMap channel_map;
 
-    if (inMode == MidiOverflowMode::DropExtraInstruments && melodic_programs.size() > MELODIC_CHANNELS.size()) {
-        // Keep whatever carries the most notes: a lead is worth more than an incidental instrument
-        // with three notes, whatever their program numbers say.
-        const auto more_notes_first = [&note_counts](int inLhs, int inRhs) {
-            const size_t lhs_count = note_counts.at(inLhs);
-            const size_t rhs_count = note_counts.at(inRhs);
-            return lhs_count != rhs_count ? lhs_count > rhs_count : inLhs < inRhs;
-        };
+    if (inMergeMelodicToChannel1) {
+        for (const int program: melodic_programs) {
+            channel_map.channelForProgram[program] = 1;
+        }
+    } else {
+        if (inMode == MidiOverflowMode::DropExtraInstruments && melodic_programs.size() > MELODIC_CHANNELS.size()) {
+            // Keep whatever carries the most notes: a lead is worth more than an incidental instrument
+            // with three notes, whatever their program numbers say.
+            const auto more_notes_first = [&note_counts](int inLhs, int inRhs) {
+                const size_t lhs_count = note_counts.at(inLhs);
+                const size_t rhs_count = note_counts.at(inRhs);
+                return lhs_count != rhs_count ? lhs_count > rhs_count : inLhs < inRhs;
+            };
 
-        std::sort(melodic_programs.begin(), melodic_programs.end(), more_notes_first);
+            std::sort(melodic_programs.begin(), melodic_programs.end(), more_notes_first);
 
-        channel_map.droppedPrograms.assign(melodic_programs.begin() + MELODIC_CHANNELS.size(), melodic_programs.end());
-        std::sort(channel_map.droppedPrograms.begin(), channel_map.droppedPrograms.end());
+            channel_map.droppedPrograms.assign(melodic_programs.begin() + MELODIC_CHANNELS.size(),
+                                                 melodic_programs.end());
+            std::sort(channel_map.droppedPrograms.begin(), channel_map.droppedPrograms.end());
 
-        melodic_programs.resize(MELODIC_CHANNELS.size());
-        std::sort(melodic_programs.begin(), melodic_programs.end());
-    }
+            melodic_programs.resize(MELODIC_CHANNELS.size());
+            std::sort(melodic_programs.begin(), melodic_programs.end());
+        }
 
-    for (size_t i = 0; i < melodic_programs.size(); i++) {
-        if (i < MELODIC_CHANNELS.size()) {
-            channel_map.channelForProgram[melodic_programs[i]] = MELODIC_CHANNELS[i];
-        } else {
-            const size_t reuse_span = MELODIC_CHANNELS.size() - REUSE_FIRST_INDEX;
-            const size_t overflow_index = i - MELODIC_CHANNELS.size();
-            channel_map.channelForProgram[melodic_programs[i]] =
-                MELODIC_CHANNELS[REUSE_FIRST_INDEX + overflow_index % reuse_span];
+        for (size_t i = 0; i < melodic_programs.size(); i++) {
+            if (i < MELODIC_CHANNELS.size()) {
+                channel_map.channelForProgram[melodic_programs[i]] = MELODIC_CHANNELS[i];
+            } else {
+                const size_t reuse_span = MELODIC_CHANNELS.size() - REUSE_FIRST_INDEX;
+                const size_t overflow_index = i - MELODIC_CHANNELS.size();
+                channel_map.channelForProgram[melodic_programs[i]] =
+                    MELODIC_CHANNELS[REUSE_FIRST_INDEX + overflow_index % reuse_span];
+            }
         }
     }
 
@@ -80,18 +89,44 @@ MidiChannelMap buildChannelMap(const std::vector<NoteEvent>& inNoteEvents, MidiO
     return channel_map;
 }
 
+std::vector<NoteEvent> MidiFileWriter::filterNotesForExport(const std::vector<NoteEvent>& inAllNotes,
+                                                            const std::function<bool(int)>& inIsProgramAudible,
+                                                            bool inActiveOnly,
+                                                            std::optional<int> inSingleProgram)
+{
+    std::vector<NoteEvent> filtered;
+    filtered.reserve(inAllNotes.size());
+
+    for (const auto& note: inAllNotes) {
+        if (inSingleProgram.has_value()) {
+            if (note.program != *inSingleProgram) {
+                continue;
+            }
+        } else if (inActiveOnly && inIsProgramAudible && !inIsProgramAudible(note.program)) {
+            continue;
+        }
+        filtered.push_back(note);
+    }
+
+    return filtered;
+}
+
 bool MidiFileWriter::writeMidiFile(const std::vector<NoteEvent>& inNoteEvents,
                                    const File& fileToUse,
-                                   double inExportBpm,
-                                   double inStartOffsetSeconds,
-                                   MidiOverflowMode inOverflowMode) const
+                                   const MidiExportOptions& inOptions) const
 {
-    jassert(inStartOffsetSeconds >= 0.0);
+    jassert(inOptions.startOffsetSeconds >= 0.0);
 
-    const auto channel_map = buildChannelMap(inNoteEvents, inOverflowMode);
+    const double export_bpm = inOptions.exportBpm > 0.0 ? inOptions.exportBpm : 120.0;
+    const double start_offset = std::max(0.0, inOptions.startOffsetSeconds);
+    const int time_sig_num = inOptions.timeSigNumerator > 0 ? inOptions.timeSigNumerator : 4;
+    const int time_sig_den = inOptions.timeSigDenominator > 0 ? inOptions.timeSigDenominator : 4;
+
+    const auto channel_map =
+        buildChannelMap(inNoteEvents, inOptions.overflowMode, inOptions.mergeMelodicToChannel1);
 
     const auto to_ticks = [&](double inTimeSeconds) {
-        return (inTimeSeconds + inStartOffsetSeconds) * inExportBpm / 60.0 * mTicksPerQuarterNote;
+        return (inTimeSeconds + start_offset) * export_bpm / 60.0 * mTicksPerQuarterNote;
     };
 
     MidiFile midi_file;
@@ -101,12 +136,11 @@ bool MidiFileWriter::writeMidiFile(const std::vector<NoteEvent>& inNoteEvents,
     MidiMessageSequence conductor_track;
 
     auto tempo_meta_event =
-        MidiMessage::tempoMetaEvent(static_cast<int>(std::round(_BPMToMicrosecondsPerQuarterNote(inExportBpm))));
+        MidiMessage::tempoMetaEvent(static_cast<int>(std::round(_BPMToMicrosecondsPerQuarterNote(export_bpm))));
     tempo_meta_event.setTimeStamp(0.0);
     conductor_track.addEvent(tempo_meta_event);
 
-    // A placeholder: the model gives no meter.
-    auto time_signature_meta_event = MidiMessage::timeSignatureMetaEvent(4, 4);
+    auto time_signature_meta_event = MidiMessage::timeSignatureMetaEvent(time_sig_num, time_sig_den);
     time_signature_meta_event.setTimeStamp(0.0);
     conductor_track.addEvent(time_signature_meta_event);
 
@@ -164,6 +198,19 @@ bool MidiFileWriter::writeMidiFile(const std::vector<NoteEvent>& inNoteEvents,
         return false;
 
     return midi_file.writeTo(output_stream);
+}
+
+bool MidiFileWriter::writeMidiFile(const std::vector<NoteEvent>& inNoteEvents,
+                                   const File& fileToUse,
+                                   double inExportBpm,
+                                   double inStartOffsetSeconds,
+                                   MidiOverflowMode inOverflowMode) const
+{
+    MidiExportOptions options;
+    options.exportBpm = inExportBpm;
+    options.startOffsetSeconds = inStartOffsetSeconds;
+    options.overflowMode = inOverflowMode;
+    return writeMidiFile(inNoteEvents, fileToUse, options);
 }
 
 double MidiFileWriter::_BPMToMicrosecondsPerQuarterNote(double inTempoBPM)

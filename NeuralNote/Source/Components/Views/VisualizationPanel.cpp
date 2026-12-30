@@ -75,6 +75,28 @@ VisualizationPanel::VisualizationPanel(NeuralNoteAudioProcessor* processor)
         _applyVerticalZoom();
     };
 
+    if (auto* audio_region = mCombinedAudioMidiRegion.getAudioRegion()) {
+        audio_region->onTrimSelectionChanged = [this] {
+            if (auto* region = mCombinedAudioMidiRegion.getAudioRegion()) {
+                mToolbar.setHasTrimSelection(region->hasTrimSelection());
+            }
+        };
+    }
+
+    mToolbar.onCropRequested = [this] {
+        auto* audio_region = mCombinedAudioMidiRegion.getAudioRegion();
+        if (audio_region == nullptr || !audio_region->hasTrimSelection()) {
+            return;
+        }
+        const auto [start_sec, end_sec] = audio_region->getTrimSelection();
+        if (mProcessor->getSourceAudioManager()->cropLoadedAudio(start_sec, end_sec)) {
+            audio_region->clearTrimSelection();
+            mCombinedAudioMidiRegion.refreshForAudioLength();
+            mAudioMidiViewport.setViewPosition(0, 0);
+            updateEnablements();
+        }
+    };
+
     // The mixer reports the transcription's pitch range, and re-reports it once per decoded chunk.
     mProcessor->getInstrumentMixer()->addChangeListener(this);
     mProcessor->addListenerToStateValueTree(this);
@@ -231,6 +253,10 @@ void VisualizationPanel::_layOutTranscribeButton()
 
 void VisualizationPanel::clear()
 {
+    if (auto* audio_region = mCombinedAudioMidiRegion.getAudioRegion()) {
+        audio_region->clearTrimSelection();
+    }
+
     // Resizes back to the base width from the (now zero) number of samples available, rather than
     // waiting on the thumbnail's asynchronous change message.
     mCombinedAudioMidiRegion.refreshForAudioLength();

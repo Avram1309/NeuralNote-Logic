@@ -23,6 +23,10 @@ namespace
     const char* LOG_LEVEL_KEY = "logLevel";
     const char* AUDIO_LOAD_DIRECTORY_KEY = "audioLoadDirectory";
     const char* MIDI_EXPORT_DIRECTORY_KEY = "midiExportDirectory";
+    const char* LOGIC_BRIDGE_ENABLED_KEY = "logicBridgeEnabled";
+    const char* AUTO_TRANSCRIBE_ON_IMPORT_KEY = "autoTranscribeOnImport";
+    const char* EXPORT_ACTIVE_INSTRUMENTS_ONLY_KEY = "exportActiveInstrumentsOnly";
+    const char* MERGE_MIDI_TO_CHANNEL_1_KEY = "mergeMidiToChannel1";
 
     /**
      * Deleted by JUCE's own shutdown, while the message manager still exists: the file is a Timer,
@@ -93,6 +97,10 @@ namespace
         props.setValue(COMPUTE_DEVICE_ORDINAL_KEY, device.ordinal);
         props.setValue(CRASH_REPORTS_ENABLED_KEY, getCrashReportsEnabled());
         props.setValue(LOG_LEVEL_KEY, NnLogger::levelToString(getLogLevel()));
+        props.setValue(LOGIC_BRIDGE_ENABLED_KEY, getLogicBridgeEnabled());
+        props.setValue(AUTO_TRANSCRIBE_ON_IMPORT_KEY, getAutoTranscribeOnImport());
+        props.setValue(EXPORT_ACTIVE_INSTRUMENTS_ONLY_KEY, getExportActiveInstrumentsOnly());
+        props.setValue(MERGE_MIDI_TO_CHANNEL_1_KEY, getMergeMidiToChannel1());
 
         props.save();
     }
@@ -199,6 +207,50 @@ juce::File getMidiExportDirectory()
 void setMidiExportDirectory(const juce::File& inDirectory)
 {
     properties().setValue(MIDI_EXPORT_DIRECTORY_KEY, inDirectory.getFullPathName());
+    _saveAllSettings();
+}
+
+bool getLogicBridgeEnabled()
+{
+    return properties().getBoolValue(LOGIC_BRIDGE_ENABLED_KEY, true);
+}
+
+void setLogicBridgeEnabled(bool inEnabled)
+{
+    properties().setValue(LOGIC_BRIDGE_ENABLED_KEY, inEnabled);
+    _saveAllSettings();
+}
+
+bool getAutoTranscribeOnImport()
+{
+    return properties().getBoolValue(AUTO_TRANSCRIBE_ON_IMPORT_KEY, true);
+}
+
+void setAutoTranscribeOnImport(bool inEnabled)
+{
+    properties().setValue(AUTO_TRANSCRIBE_ON_IMPORT_KEY, inEnabled);
+    _saveAllSettings();
+}
+
+bool getExportActiveInstrumentsOnly()
+{
+    return properties().getBoolValue(EXPORT_ACTIVE_INSTRUMENTS_ONLY_KEY, true);
+}
+
+void setExportActiveInstrumentsOnly(bool inEnabled)
+{
+    properties().setValue(EXPORT_ACTIVE_INSTRUMENTS_ONLY_KEY, inEnabled);
+    _saveAllSettings();
+}
+
+bool getMergeMidiToChannel1()
+{
+    return properties().getBoolValue(MERGE_MIDI_TO_CHANNEL_1_KEY, false);
+}
+
+void setMergeMidiToChannel1(bool inEnabled)
+{
+    properties().setValue(MERGE_MIDI_TO_CHANNEL_1_KEY, inEnabled);
     _saveAllSettings();
 }
 

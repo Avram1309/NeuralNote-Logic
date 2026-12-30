@@ -7,7 +7,16 @@ juce_generate_juce_header(${PROJECT_NAME})
 file(GLOB_RECURSE SOURCES_TESTS ${CMAKE_CURRENT_LIST_DIR}/../Lib/*.cpp)
 file(GLOB_RECURSE HEADERS_TESTS ${CMAKE_CURRENT_LIST_DIR}/../Lib/*.h)
 
-target_sources(${PROJECT_NAME} PRIVATE Tests.cpp ${SOURCES_TESTS} ${HEADERS_TESTS})
+target_sources(${PROJECT_NAME} PRIVATE
+        Tests.cpp
+        ${SOURCES_TESTS}
+        ${HEADERS_TESTS}
+        ${CMAKE_CURRENT_LIST_DIR}/../NeuralNote/Source/MidiFile/MidiFileWriter.cpp
+        ${CMAKE_CURRENT_LIST_DIR}/../NeuralNote/Source/InstrumentInfo.cpp)
+
+target_include_directories(${PROJECT_NAME} PRIVATE
+        ${CMAKE_CURRENT_LIST_DIR}/../NeuralNote/Source
+        ${CMAKE_CURRENT_LIST_DIR}/../NeuralNote/Source/MidiFile)
 
 file(GLOB_RECURSE lib_sources LIST_DIRECTORIES true ${CMAKE_CURRENT_LIST_DIR}/../Lib/*)
 

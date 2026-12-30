@@ -92,11 +92,22 @@ void AudioRegion::paint(Graphics& g)
         g.fillRect(playhead_x - 1, 0, 1, getHeight());
     }
 
+    if (hasTrimSelection()) {
+        const double px_per_sec = mBaseNumPixelsPerSecond * mZoomLevel;
+        const float x1 = static_cast<float>(mTrimStartSec * px_per_sec);
+        const float x2 = static_cast<float>(mTrimEndSec * px_per_sec);
+        g.setColour(nn::colours::accent.withAlpha(0.18f));
+        g.fillRect(x1, 0.0f, std::max(1.0f, x2 - x1), static_cast<float>(getHeight()));
+        g.setColour(nn::colours::accent.withAlpha(0.85f));
+        g.fillRect(x1, 0.0f, 1.5f, static_cast<float>(getHeight()));
+        g.fillRect(x2 - 1.5f, 0.0f, 1.5f, static_cast<float>(getHeight()));
+    }
+
     g.setColour(nn::colours::textScale);
     nn::drawTrackedText(g,
-                        "MIX WAVEFORM",
+                        hasTrimSelection() ? "SELECTION (CLICK CROP)" : "MIX WAVEFORM  ·  SHIFT+DRAG TO TRIM",
                         nn::fonts::meta(),
-                        juce::Rectangle<float>(CORNER_LABEL_INSET, CORNER_LABEL_INSET, 200.0f, 12.0f),
+                        juce::Rectangle<float>(CORNER_LABEL_INSET, CORNER_LABEL_INSET, 320.0f, 12.0f),
                         juce::Justification::topLeft,
                         0.1f);
 }
@@ -186,9 +197,16 @@ void AudioRegion::_paintDropZone(Graphics& g) const
             .withSizeKeepingCentre(getWidth(), nn::metrics::loadHeight + nn::metrics::dropHintGap + DROP_HINT_HEIGHT)
             .removeFromBottom(DROP_HINT_HEIGHT);
 
+    String drop_hint = "OR DROP A FILE  ·  SHIFT+W IN LOGIC PRO";
+#if JucePlugin_Enable_ARA
+    if (mProcessor->isBoundToARA()) {
+        drop_hint = "ARA READY — SELECT REGION OR CLICK ARA SYNC";
+    }
+#endif
+
     g.setColour(nn::colours::textScale);
     nn::drawTrackedText(
-        g, "OR DROP A FILE HERE", nn::fonts::meta(), hint.toFloat(), juce::Justification::centred, DROP_HINT_TRACKING);
+        g, drop_hint, nn::fonts::meta(), hint.toFloat(), juce::Justification::centred, DROP_HINT_TRACKING);
 }
 
 void AudioRegion::_openFileChooser()
@@ -226,10 +244,75 @@ void AudioRegion::setIsFileOver(bool inIsFileOver)
     mIsFileOver = inIsFileOver;
 }
 
+void AudioRegion::clearTrimSelection()
+{
+    if (mHasTrimSelection || mIsSelectingTrim) {
+        mHasTrimSelection = false;
+        mIsSelectingTrim = false;
+        mTrimStartSec = 0.0;
+        mTrimEndSec = 0.0;
+        repaint();
+        if (onTrimSelectionChanged != nullptr) {
+            onTrimSelectionChanged();
+        }
+    }
+}
+
 void AudioRegion::mouseDown(const juce::MouseEvent& e)
 {
-    if (mProcessor->canPlay()) {
-        mPlayhead.setPlayheadTime(_pixelToTime(static_cast<float>(e.x)));
+    if (!mProcessor->canPlay()) {
+        return;
+    }
+
+    const double duration = mProcessor->getSourceAudioManager()->getAudioSampleDuration();
+    const double t = juce::jlimit(0.0, duration, static_cast<double>(_pixelToTime(static_cast<float>(e.x))));
+
+    if (e.mods.isShiftDown() || e.mods.isRightButtonDown()) {
+        mIsSelectingTrim = true;
+        mHasTrimSelection = false;
+        mTrimAnchorSec = t;
+        mTrimStartSec = t;
+        mTrimEndSec = t;
+        repaint();
+        if (onTrimSelectionChanged != nullptr) {
+            onTrimSelectionChanged();
+        }
+        return;
+    }
+
+    clearTrimSelection();
+    mPlayhead.setPlayheadTime(static_cast<float>(t));
+}
+
+void AudioRegion::mouseDrag(const juce::MouseEvent& e)
+{
+    if (!mIsSelectingTrim || !mProcessor->canPlay()) {
+        return;
+    }
+
+    const double duration = mProcessor->getSourceAudioManager()->getAudioSampleDuration();
+    const double t = juce::jlimit(0.0, duration, static_cast<double>(_pixelToTime(static_cast<float>(e.x))));
+    mTrimStartSec = std::min(mTrimAnchorSec, t);
+    mTrimEndSec = std::max(mTrimAnchorSec, t);
+    mHasTrimSelection = (mTrimEndSec - mTrimStartSec) >= 0.05;
+    repaint();
+    if (onTrimSelectionChanged != nullptr) {
+        onTrimSelectionChanged();
+    }
+}
+
+void AudioRegion::mouseUp(const juce::MouseEvent& e)
+{
+    juce::ignoreUnused(e);
+    if (!mIsSelectingTrim) {
+        return;
+    }
+
+    mIsSelectingTrim = false;
+    mHasTrimSelection = (mTrimEndSec - mTrimStartSec) >= 0.05;
+    repaint();
+    if (onTrimSelectionChanged != nullptr) {
+        onTrimSelectionChanged();
     }
 }
 

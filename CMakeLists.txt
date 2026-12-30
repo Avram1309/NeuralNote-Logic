@@ -136,6 +136,16 @@ else ()
   set(COPY_PLUGIN_AFTER_BUILD FALSE)
 endif ()
 
+option(NEURALNOTE_ENABLE_ARA "Enable ARA2 extension in AU and VST3 plugins" ON)
+set(NN_ARA_ENABLED FALSE)
+if (NEURALNOTE_ENABLE_ARA AND EXISTS "${CMAKE_CURRENT_LIST_DIR}/ThirdParty/ARA_SDK/ARA_API")
+  juce_set_ara_sdk_path("${CMAKE_CURRENT_LIST_DIR}/ThirdParty/ARA_SDK")
+  set(NN_ARA_ENABLED TRUE)
+  message(STATUS "ARA2 SDK enabled from ThirdParty/ARA_SDK")
+elseif (NEURALNOTE_ENABLE_ARA)
+  message(WARNING "NEURALNOTE_ENABLE_ARA=ON but ThirdParty/ARA_SDK/ARA_API is missing; building without ARA2.")
+endif ()
+
 juce_add_plugin("${BaseTargetName}"
         # VERSION ...                               # Set this if the plugin version is different to the project version
         ICON_BIG "${CMAKE_CURRENT_LIST_DIR}/NeuralNote/Assets/Logo/neuralnote-1024.png"
@@ -145,6 +155,8 @@ juce_add_plugin("${BaseTargetName}"
         NEEDS_MIDI_INPUT FALSE
         NEEDS_MIDI_OUTPUT TRUE
         IS_MIDI_EFFECT FALSE
+        IS_ARA_EFFECT ${NN_ARA_ENABLED}
+        ARA_ANALYSIS_TYPES kARAContentTypeNotes
         EDITOR_WANTS_KEYBOARD_FOCUS FALSE
         COPY_PLUGIN_AFTER_BUILD ${COPY_PLUGIN_AFTER_BUILD}
         MICROPHONE_PERMISSION_ENABLED TRUE
@@ -281,6 +293,26 @@ if (NEURALNOTE_SYMBOLS AND APPLE AND CMAKE_BUILD_TYPE STREQUAL "Release")
                     -o "${format_dir}/$<TARGET_BUNDLE_DIR_NAME:${format_target}>.dSYM"
             VERBATIM)
   endforeach ()
+endif ()
+
+if (APPLE)
+  add_executable(NeuralNoteLogicBridge MACOSX_BUNDLE Tools/LogicBridge/LogicBridge.mm)
+  set_target_properties(NeuralNoteLogicBridge PROPERTIES
+          OUTPUT_NAME "NeuralNote Logic Bridge"
+          MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_LIST_DIR}/Tools/LogicBridge/Info.plist.in"
+          MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}"
+          MACOSX_BUNDLE_BUNDLE_VERSION "${PROJECT_VERSION}"
+          RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/${BaseTargetName}_artefacts/$<CONFIG>/LogicBridge"
+          XCODE_ATTRIBUTE_CLANG_ENABLE_OBJC_ARC YES
+          XCODE_ATTRIBUTE_CODE_SIGN_IDENTITY "-")
+  target_compile_options(NeuralNoteLogicBridge PRIVATE -fobjc-arc)
+  target_link_libraries(NeuralNoteLogicBridge PRIVATE "-framework Cocoa")
+  add_custom_command(TARGET NeuralNoteLogicBridge POST_BUILD
+          COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_BUNDLE_CONTENT_DIR:NeuralNoteLogicBridge>/Resources"
+          COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                  "${CMAKE_CURRENT_LIST_DIR}/NeuralNote/Assets/Logo/NeuralNote.icns"
+                  "$<TARGET_BUNDLE_CONTENT_DIR:NeuralNoteLogicBridge>/Resources/AppIcon.icns"
+          VERBATIM)
 endif ()
 
 if (BUILD_UNIT_TESTS)

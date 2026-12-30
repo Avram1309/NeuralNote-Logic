@@ -81,6 +81,8 @@ private:
 
     void _paintHeader(juce::Graphics& g, juce::Rectangle<int> inBounds) const;
 
+    void _startSingleInstrumentDrag(int inProgram, juce::Component* inSourceComponent) const;
+
     /**
      * Drives every meter in the sidebar. One attachment rather than one per strip: they all want
      * the same frame and the same delta, and seventeen listeners would each re-derive it.

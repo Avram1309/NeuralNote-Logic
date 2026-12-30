@@ -60,6 +60,28 @@ public:
     bool onFileDrop(const File& inFile);
 
     /**
+     * Loads one or more audio files (concatenating multiple files sequentially into one buffer).
+     * Used by Logic Bridge Shift+W and multi-file drop flows.
+     */
+    bool onFilesDrop(const StringArray& inFilePaths);
+
+    /**
+     * Loads audio directly from an in-memory buffer (e.g. ARA2 region extraction or multi-file join).
+     * Writes a backing temp WAV inside recordingsDir so DAW session save/restore stays intact.
+     */
+    bool loadFromBuffer(const AudioBuffer<float>& inBuffer,
+                        double inSampleRate,
+                        const String& inDisplayName,
+                        double inExportStartOffsetSeconds = 0.0,
+                        double inKnownBpm = 0.0);
+
+    /**
+     * Non-destructively crops the currently loaded audio to [inStartSec, inEndSec] by saving a new
+     * backing temp WAV inside recordingsDir (the original external file is never modified).
+     */
+    bool cropLoadedAudio(double inStartSec, double inEndSec);
+
+    /**
      * Stop recording if needed and then reset/clear everything owned by this class.
      */
     void clear();
@@ -150,6 +172,7 @@ private:
     void _tryCaptureHostTimeline();
 
     void _deleteFilesToDelete();
+    File _makeUniqueRecordingFile(const String& inSuffix) const;
 
     NeuralNoteAudioProcessor* mProcessor;
 

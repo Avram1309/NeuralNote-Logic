@@ -55,6 +55,36 @@ NnToolbar::NnToolbar(NeuralNoteAudioProcessor& inProcessor)
     mTempoEditor->setIndents(mTempoEditor->getLeftIndent(), 0);
     addAndMakeVisible(*mTempoEditor);
 
+    mAraSyncButton.setLabel("ARA Sync", nn::fonts::buttonLabel());
+    mAraSyncButton.setPadding(10, 10, 0);
+    mAraSyncButton.setColour(NnFlatButton::backgroundColourId, nn::colours::accentFillButton());
+    mAraSyncButton.setColour(NnFlatButton::outlineColourId, nn::colours::ctaBorder);
+    mAraSyncButton.setColour(NnFlatButton::textColourId, nn::colours::ctaText);
+    mAraSyncButton.setTooltip("Import the currently selected ARA2 region(s) from the host");
+    mAraSyncButton.onClick = [this] {
+#if JucePlugin_Enable_ARA
+        if (mProcessor.syncFromARA()) {
+            if (NnGlobalSettings::getAutoTranscribeOnImport() && NNFileUtils::isAnyModelInstalled()) {
+                mProcessor.getTranscriptionManager()->startTranscription();
+            }
+        }
+#endif
+    };
+    addChildComponent(mAraSyncButton);
+
+    mCropButton.setLabel("Crop", nn::fonts::buttonLabel());
+    mCropButton.setPadding(10, 10, 0);
+    mCropButton.setColour(NnFlatButton::backgroundColourId, nn::colours::accentFillButton());
+    mCropButton.setColour(NnFlatButton::outlineColourId, nn::colours::accent);
+    mCropButton.setColour(NnFlatButton::textColourId, nn::colours::accentText);
+    mCropButton.setTooltip("Crop audio in memory to the Shift+Drag selection (original file is untouched)");
+    mCropButton.onClick = [this] {
+        if (onCropRequested != nullptr) {
+            onCropRequested();
+        }
+    };
+    addChildComponent(mCropButton);
+
     mExportButton.setIcon(nn::icons::folderStroked, NnFlatButton::IconStyle::stroked, 13.0f);
     mExportButton.setLabel("Export MIDI out", nn::fonts::buttonLabel());
     mExportButton.setPadding(12, 12, 7);
@@ -92,6 +122,14 @@ void NnToolbar::resized()
     place_right(mDragButton, mDragButton.getIdealWidth());
     place_right(mExportButton, mExportButton.getIdealWidth());
 
+    if (mCropButton.isVisible()) {
+        place_right(mCropButton, mCropButton.getIdealWidth());
+    }
+
+    if (mAraSyncButton.isVisible()) {
+        place_right(mAraSyncButton, mAraSyncButton.getIdealWidth());
+    }
+
     const int label_width =
         juce::roundToInt(std::ceil(nn::trackedTextWidth("EXPORT TEMPO", nn::fonts::pillLabel(), LABEL_TRACKING)));
     const int tempo_width = 2 * PILL_PADDING + label_width + PILL_GAP + TEMPO_VALUE_WIDTH + PILL_GAP + SPINNER_WIDTH;
@@ -122,9 +160,39 @@ void NnToolbar::paint(juce::Graphics& g)
     g.drawText(filename, filename_area, juce::Justification::centredLeft, true);
 }
 
+void NnToolbar::mouseDown(const juce::MouseEvent& inEvent)
+{
+    // Clicking the "EXPORT TEMPO" label snaps export tempo back to the live host BPM.
+    if (mTempoPill.contains(inEvent.getPosition()) && !mTempoEditor->getBounds().contains(inEvent.getPosition())
+        && mProcessor.getLatestHostBpm() >= 20.0) {
+        mProcessor.syncExportTempoToHost();
+        repaint(mTempoPill);
+    }
+}
+
+void NnToolbar::setHasTrimSelection(bool inHasSelection)
+{
+    if (mHasTrimSelection != inHasSelection) {
+        mHasTrimSelection = inHasSelection;
+        updateEnablements();
+    }
+}
+
 void NnToolbar::updateEnablements()
 {
-    const bool is_finished = mProcessor.getState() == PopulatedAudioAndMidiRegions;
+    const State state = mProcessor.getState();
+    const bool is_finished = state == PopulatedAudioAndMidiRegions;
+
+    bool show_ara_sync = false;
+#if JucePlugin_Enable_ARA
+    show_ara_sync = mProcessor.isBoundToARA();
+#endif
+    mAraSyncButton.setVisible(show_ara_sync);
+    mAraSyncButton.setEnabled(show_ara_sync && state != Recording);
+
+    const bool can_crop = mHasTrimSelection && (state == AudioLoaded || state == PopulatedAudioAndMidiRegions);
+    mCropButton.setVisible(can_crop);
+    mCropButton.setEnabled(can_crop);
 
     // Export and drag stay off mid-transcription: a half-finished file gives no sign that it is one.
     mExportButton.setEnabled(is_finished);
@@ -133,7 +201,6 @@ void NnToolbar::updateEnablements()
     mTempoEditor->setAlpha(is_finished ? 1.0f : nn::DISABLED_ALPHA);
 
     // Not while recording: clearing would stop the recording behind the record button's back.
-    const State state = mProcessor.getState();
     mClearButton.setEnabled(state == AudioLoaded || state == Processing || state == Paused
                             || state == PopulatedAudioAndMidiRegions);
 
@@ -158,17 +225,29 @@ void NnToolbar::_exportMidiFile()
                 return;
             }
 
-            const double export_bpm = mProcessor.getValueTree().getProperty(NnId::ExportTempoId, 120.0);
-            const auto overflow_mode =
+            const auto* mixer = mProcessor.getInstrumentMixer();
+            const auto notes = MidiFileWriter::filterNotesForExport(
+                mProcessor.getTranscriptionManager()->getNoteEventVector(),
+                [mixer](int inProgram) { return mixer == nullptr || mixer->isAudible(inProgram); },
+                NnGlobalSettings::getExportActiveInstrumentsOnly());
+
+            if (notes.empty()) {
+                juce::NativeMessageBox::showMessageBoxAsync(
+                    juce::MessageBoxIconType::NoIcon, "Nothing to export", "All instruments are muted or empty.");
+                return;
+            }
+
+            MidiExportOptions options;
+            options.exportBpm = mProcessor.getValueTree().getProperty(NnId::ExportTempoId, 120.0);
+            options.startOffsetSeconds = mProcessor.getSourceAudioManager()->getExportStartOffsetSeconds();
+            options.overflowMode =
                 static_cast<MidiOverflowMode>(static_cast<int>(mProcessor.getValueTree().getProperty(
                     NnId::MidiOverflowModeId, static_cast<int>(MidiOverflowMode::ReuseChannels))));
+            options.timeSigNumerator = mProcessor.getLatestHostTimeSigNumerator();
+            options.timeSigDenominator = mProcessor.getLatestHostTimeSigDenominator();
+            options.mergeMelodicToChannel1 = NnGlobalSettings::getMergeMidiToChannel1();
 
-            const bool success =
-                mMidiFileWriter.writeMidiFile(mProcessor.getTranscriptionManager()->getNoteEventVector(),
-                                              file,
-                                              export_bpm,
-                                              mProcessor.getSourceAudioManager()->getExportStartOffsetSeconds(),
-                                              overflow_mode);
+            const bool success = mMidiFileWriter.writeMidiFile(notes, file, options);
 
             if (!success) {
                 NnLogger::write(NnLogger::Level::Error, "NnToolbar: Could not write the MIDI file.");

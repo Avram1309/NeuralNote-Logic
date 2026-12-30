@@ -220,6 +220,9 @@ bool NeuralNoteMainView::keyPressed(const KeyPress& key)
 void NeuralNoteMainView::mouseDown(const MouseEvent& e)
 {
     nn::accessibility::focusFromClick(e.eventComponent);
+    if (auto* bridge = mProcessor.getLogicBridgeReceiver()) {
+        bridge->notifyEditorActivated();
+    }
 }
 
 void NeuralNoteMainView::_seekBy(double inSeconds)
@@ -430,6 +433,85 @@ void NeuralNoteMainView::_buildSettingsMenu()
     }
 
     mSettingsMenu->addSubMenu("MIDI export on channel overflow", overflow_menu);
+
+    mSettingsMenu->addSeparator();
+    PopupMenu logic_menu;
+
+    auto add_bool_item = [&](PopupMenu& inMenu,
+                             const String& inLabel,
+                             std::function<bool()> inGetter,
+                             std::function<void(bool)> inSetter) {
+        auto item = PopupMenu::Item(inLabel);
+        item.setID(++item_id);
+        item.setEnabled(true);
+        mSettingsMenuItemsShouldBeTicked.emplace_back(item.itemID, inGetter);
+        item.setTicked(inGetter());
+        item.setAction([this, inGetter, inSetter] {
+            inSetter(!inGetter());
+            _refreshSettingsMenu();
+        });
+        inMenu.addItem(item);
+    };
+
+    add_bool_item(
+        logic_menu,
+        "Logic Bridge: Receive Shift+W",
+        [] { return NnGlobalSettings::getLogicBridgeEnabled(); },
+        [this](bool inEnabled) {
+            NnGlobalSettings::setLogicBridgeEnabled(inEnabled);
+            if (auto* bridge = mProcessor.getLogicBridgeReceiver()) {
+                if (inEnabled) {
+                    bridge->notifyEditorActivated();
+                } else {
+                    bridge->notifyEditorClosed();
+                }
+            }
+        });
+
+    add_bool_item(
+        logic_menu,
+        "Auto-transcribe on Shift+W / ARA import",
+        [] { return NnGlobalSettings::getAutoTranscribeOnImport(); },
+        [](bool inEnabled) { NnGlobalSettings::setAutoTranscribeOnImport(inEnabled); });
+
+    add_bool_item(
+        logic_menu,
+        "Export unmuted/soloed instruments only",
+        [] { return NnGlobalSettings::getExportActiveInstrumentsOnly(); },
+        [](bool inEnabled) { NnGlobalSettings::setExportActiveInstrumentsOnly(inEnabled); });
+
+    add_bool_item(
+        logic_menu,
+        "Merge melodic MIDI to Channel 1",
+        [] { return NnGlobalSettings::getMergeMidiToChannel1(); },
+        [](bool inEnabled) { NnGlobalSettings::setMergeMidiToChannel1(inEnabled); });
+
+#if JUCE_MAC
+    logic_menu.addSeparator();
+    auto setup_item = PopupMenu::Item("How to set up Shift+W in Logic Pro...");
+    setup_item.setID(++item_id);
+    setup_item.setEnabled(true);
+    setup_item.setAction([] {
+        const juce::File bridge_app =
+            juce::File::getSpecialLocation(juce::File::userHomeDirectory)
+                .getChildFile("Applications/NeuralNote Logic Bridge.app");
+        if (bridge_app.exists()) {
+            bridge_app.revealToUser();
+        }
+        juce::NativeMessageBox::showMessageBoxAsync(
+            juce::MessageBoxIconType::InfoIcon,
+            "Logic Pro Shift+W Setup",
+            "1. Open Logic Pro -> Settings -> Audio -> File Editor.\n"
+            "2. Click External Sample Editor and select:\n"
+            "   ~/Applications/NeuralNote Logic Bridge.app\n"
+            "3. Open NeuralNote as an Audio FX plug-in on any track (native Apple Silicon, Metal GPU enabled).\n"
+            "4. Select any audio region on the timeline and press Shift+W.\n"
+            "5. Drag the full MIDI or individual instrument MIDI strips straight onto Software Instrument tracks.");
+    });
+    logic_menu.addItem(setup_item);
+#endif
+
+    mSettingsMenu->addSubMenu("Logic Pro & MIDI Export", logic_menu);
 
 #if JUCE_WINDOWS
     mSettingsMenu->addSeparator();

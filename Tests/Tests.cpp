@@ -15,8 +15,11 @@
 #include <utility>
 #include <vector>
 
+#include "AudioUtils.h"
 #include "ComputeDevices.h"
 #include "DettatoEngine.h"
+#include "LogicBridgeQueue.h"
+#include "MidiFileWriter.h"
 #include "ModelManifest.h"
 #include "NoteEvent.h"
 #include "NoteScheduler.h"
@@ -1216,6 +1219,141 @@ void testDettatoCancelWhileTranscribing(const File& inModel)
                 (Time::getMillisecondCounterHiRes() - cancel_ms) / 1000.0);
 }
 
+void testLogicBridgeQueueOrderingAndEligibility()
+{
+    const File temp_dir =
+        File::getSpecialLocation(File::tempDirectory).getChildFile("nn_bridge_test_" + Uuid().toString());
+    temp_dir.deleteRecursively();
+
+    const LogicBridgeQueue queue(temp_dir);
+    const juce::int64 t0 = 1700000000000LL;
+
+    // Active target routing: owner A blocks owner B until TTL expires.
+    check(queue.registerActiveTarget("instA", t0), "bridge registerActiveTarget succeeded");
+    check(queue.isInstanceEligibleToClaim("instA", t0 + 100, 3500), "bridge owner is eligible");
+    check(!queue.isInstanceEligibleToClaim("instB", t0 + 100, 3500), "bridge non-owner blocked before TTL");
+    check(queue.isInstanceEligibleToClaim("instB", t0 + 4000, 3500), "bridge non-owner eligible after TTL");
+
+    // clearActiveTargetIfOwned ignores non-owner and clears owner.
+    queue.clearActiveTargetIfOwned("instB");
+    check(!queue.isInstanceEligibleToClaim("instB", t0 + 100, 3500), "non-owner cannot clear active target");
+    queue.clearActiveTargetIfOwned("instA");
+    check(queue.isInstanceEligibleToClaim("instB", t0 + 100, 3500), "owner cleared active target");
+
+    // Enqueue oldest-first ordering + atomic claim + stale pruning.
+    const File stale_req = queue.enqueueRequest({"/audio/stale.wav"}, t0 - 60000);
+    const File first_req = queue.enqueueRequest({"/audio/first.wav"}, t0 + 10);
+    const File second_req = queue.enqueueRequest({"/audio/second_a.wav", "/audio/second_b.wav"}, t0 + 20);
+    check(stale_req.existsAsFile() && first_req.existsAsFile() && second_req.existsAsFile(),
+          "bridge requests written to disk");
+
+    // Malformed request should be discarded cleanly without blocking valid ones.
+    const File bad_req = temp_dir.getChildFile("req_0001700000000005_bad.json");
+    bad_req.replaceWithText("{not valid json");
+
+    const auto claim1 = queue.tryClaimNextRequest("instA", t0 + 100, 30000);
+    check(claim1.has_value() && claim1->audioFiles.size() == 1 && claim1->audioFiles[0] == "/audio/first.wav",
+          "bridge claimed oldest non-stale request first");
+    check(!stale_req.existsAsFile(), "bridge pruned stale request");
+    check(!bad_req.existsAsFile(), "bridge removed malformed request");
+
+    const auto claim2 = queue.tryClaimNextRequest("instA", t0 + 120, 30000);
+    check(claim2.has_value() && claim2->audioFiles.size() == 2 && claim2->audioFiles[1] == "/audio/second_b.wav",
+          "bridge claimed multi-file request second");
+
+    const auto claim3 = queue.tryClaimNextRequest("instA", t0 + 150, 30000);
+    check(!claim3.has_value(), "bridge queue empty after claiming all requests");
+
+    temp_dir.deleteRecursively();
+}
+
+void testMidiFileWriterOptionsAndFiltering()
+{
+    const std::vector<NoteEvent> notes = {
+        makeNote(0.0, 0.5, 60, PIANO),
+        makeNote(0.25, 0.75, 40, BASS),
+        makeNote(0.5, 0.55, 36, DRUMS),
+    };
+
+    const auto single_bass = MidiFileWriter::filterNotesForExport(notes, nullptr, false, BASS);
+    check(single_bass.size() == 1 && single_bass[0].program == BASS, "single-program filter keeps only bass");
+
+    const auto active_only = MidiFileWriter::filterNotesForExport(
+        notes, [](int program) { return program != BASS; }, true, std::nullopt);
+    check(active_only.size() == 2, "active-only filter drops muted instrument");
+
+    const MidiChannelMap merged_map = buildChannelMap(notes, MidiOverflowMode::ReuseChannels, true);
+    check(merged_map.channelForProgram.at(PIANO) == 1, "merge Ch1 assigns piano to channel 1");
+    check(merged_map.channelForProgram.at(BASS) == 1, "merge Ch1 assigns bass to channel 1");
+    check(merged_map.channelForProgram.at(DRUMS) == 10, "merge Ch1 preserves drums on channel 10");
+
+    const File mid_file =
+        File::getSpecialLocation(File::tempDirectory).getChildFile("nn_midi_opt_test_" + Uuid().toString() + ".mid");
+    MidiExportOptions options;
+    options.exportBpm = 140.0;
+    options.startOffsetSeconds = 0.0;
+    options.overflowMode = MidiOverflowMode::ReuseChannels;
+    options.timeSigNumerator = 3;
+    options.timeSigDenominator = 4;
+    options.mergeMelodicToChannel1 = true;
+
+    MidiFileWriter writer;
+    check(writer.writeMidiFile(notes, mid_file, options), "MidiFileWriter writes file with options");
+
+    FileInputStream input(mid_file);
+    MidiFile parsed;
+    check(input.openedOk() && parsed.readFrom(input), "written MIDI parses back cleanly");
+    check(parsed.getNumTracks() == 4, "MIDI has conductor + 3 instrument tracks");
+
+    bool found_3_4 = false;
+    bool found_ch1_piano = false;
+    bool found_ch1_bass = false;
+    bool found_ch10_drums = false;
+    for (int t = 0; t < parsed.getNumTracks(); ++t) {
+        const auto* track = parsed.getTrack(t);
+        for (int i = 0; i < track->getNumEvents(); ++i) {
+            const auto& msg = track->getEventPointer(i)->message;
+            if (msg.isTimeSignatureMetaEvent()) {
+                int num = 0, den = 0;
+                msg.getTimeSignatureInfo(num, den);
+                found_3_4 = (num == 3 && den == 4);
+            } else if (msg.isNoteOn()) {
+                if (msg.getNoteNumber() == 60 && msg.getChannel() == 1) found_ch1_piano = true;
+                if (msg.getNoteNumber() == 40 && msg.getChannel() == 1) found_ch1_bass = true;
+                if (msg.getNoteNumber() == 36 && msg.getChannel() == 10) found_ch10_drums = true;
+            }
+        }
+    }
+    check(found_3_4, "MIDI conductor track carries 3/4 time signature");
+    check(found_ch1_piano && found_ch1_bass && found_ch10_drums,
+          "MIDI note channels reflect mergeMelodicToChannel1 with drums on ch 10");
+
+    mid_file.deleteFile();
+}
+
+void testAudioUtilsResampleAndMonoFold()
+{
+    constexpr double in_sr = 48000.0;
+    constexpr double out_sr = 16000.0;
+    constexpr int num_in = 4800; // 0.1 s
+    AudioBuffer<float> stereo(2, num_in);
+    for (int i = 0; i < num_in; ++i) {
+        const float sample = 0.5f * std::sin(2.0 * std::numbers::pi * 440.0 * i / in_sr);
+        stereo.setSample(0, i, sample);
+        stereo.setSample(1, i, sample);
+    }
+
+    AudioBuffer<float> mono_down;
+    AudioUtils::resampleBufferToMono(stereo, mono_down, in_sr, out_sr);
+    check(mono_down.getNumChannels() == 1, "resampleBufferToMono outputs 1 channel");
+    check(std::abs(mono_down.getNumSamples() - 1600) <= 4, "resampleBufferToMono produces expected 16 kHz length");
+
+    AudioBuffer<float> stereo_down;
+    AudioUtils::resampleBuffer(stereo, stereo_down, in_sr, out_sr);
+    check(stereo_down.getNumChannels() == 2, "resampleBuffer preserves stereo channel count");
+    check(std::abs(stereo_down.getNumSamples() - 1600) <= 4, "resampleBuffer produces expected length");
+}
+
 } // namespace
 
 int main()
@@ -1262,6 +1400,10 @@ int main()
     testDettatoProgramsFoldAsTheReferenceGroupsThem();
     testFoldedProgramsHaveAPresetInTheSoundfont();
     testDettatoFailsWithoutItsCheckpoint();
+
+    testLogicBridgeQueueOrderingAndEligibility();
+    testMidiFileWriterOptionsAndFiltering();
+    testAudioUtilsResampleAndMonoFold();
 
     if (const std::optional<File> model = getDettatoTestModel()) {
         testDettatoTranscribesATune(*model);

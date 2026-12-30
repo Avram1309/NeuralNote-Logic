@@ -6,6 +6,7 @@
 
 #include "GainConstants.h"
 #include "NnFonts.h"
+#include "NnIcons.h"
 #include "NnLook.h"
 
 namespace
@@ -28,6 +29,19 @@ InstrumentStrip::InstrumentStrip(InstrumentMixer& inMixer, int inProgram)
     : mMixer(inMixer)
     , mProgram(inProgram)
 {
+    mDragMidiButton.setIcon(nn::icons::downloadStroked, NnFlatButton::IconStyle::stroked, 11.0f);
+    mDragMidiButton.setCornerRadius(4.0f);
+    mDragMidiButton.setColour(NnFlatButton::backgroundColourId, nn::colours::bgControlSubtle);
+    mDragMidiButton.setColour(NnFlatButton::iconColourId, nn::colours::accentText);
+    mDragMidiButton.setTooltip("Drag this instrument's MIDI onto a DAW track");
+    mDragMidiButton.setWantsKeyboardFocus(false);
+    mDragMidiButton.onPressStart = [this](juce::Component* inSource) {
+        if (onDragMidi != nullptr) {
+            onDragMidi(mProgram, inSource);
+        }
+    };
+    addAndMakeVisible(mDragMidiButton);
+
     auto setup_toggle = [this](NnFlatButton& button, juce::Colour inOnBackground, juce::Colour inOnText) {
         button.setClickingTogglesState(true);
         button.setLabel(button.getName(), nn::fonts::metaStrong());
@@ -78,6 +92,7 @@ void InstrumentStrip::setEntry(const InstrumentEntry& inEntry)
     mEntry = inEntry;
 
     setTitle(mEntry.name);
+    mDragMidiButton.setTitle("Drag " + mEntry.name + " MIDI");
     mMuteButton.setTitle("Mute " + mEntry.name);
     mSoloButton.setTitle("Solo " + mEntry.name);
     mFader.setTitle(mEntry.name + " level");
@@ -90,6 +105,7 @@ void InstrumentStrip::setTranscriptionFinished(bool inIsFinished)
 {
     if (inIsFinished != mTranscriptionFinished) {
         mTranscriptionFinished = inIsFinished;
+        _updateAppearance();
         repaint();
     }
 }
@@ -110,6 +126,7 @@ void InstrumentStrip::_updateAppearance()
 
     // A strip the instrument picker put here has nothing to mix yet, so its controls are inert
     // until the next run gives it notes.
+    mDragMidiButton.setEnabled(mEntry.hasNotes() && mTranscriptionFinished);
     mMuteButton.setEnabled(mEntry.hasNotes());
     mSoloButton.setEnabled(mEntry.hasNotes());
     mFader.setEnabled(mEntry.hasNotes());
@@ -123,6 +140,7 @@ void InstrumentStrip::_updateAppearance()
     // paint() cannot reach the children, so the strip's muted opacity is applied to them here.
     const float alpha = muted ? nn::MUTED_ALPHA : 1.0f;
 
+    mDragMidiButton.setAlpha(mDragMidiButton.isEnabled() ? 1.0f : nn::DISABLED_ALPHA);
     mMuteButton.setAlpha(alpha);
     mSoloButton.setAlpha(alpha);
     mFader.setAlpha(alpha);
@@ -139,8 +157,10 @@ void InstrumentStrip::resized()
 
     auto identity_row = bounds.removeFromTop(ROW_HEIGHT);
 
-    auto toggles = identity_row.removeFromRight(2 * TOGGLE_WIDTH + TOGGLE_GAP)
-                       .withSizeKeepingCentre(2 * TOGGLE_WIDTH + TOGGLE_GAP, TOGGLE_HEIGHT);
+    const int buttons_width = 3 * TOGGLE_WIDTH + 2 * TOGGLE_GAP;
+    auto toggles = identity_row.removeFromRight(buttons_width).withSizeKeepingCentre(buttons_width, TOGGLE_HEIGHT);
+    mDragMidiButton.setBounds(toggles.removeFromLeft(TOGGLE_WIDTH));
+    toggles.removeFromLeft(TOGGLE_GAP);
     mMuteButton.setBounds(toggles.removeFromLeft(TOGGLE_WIDTH));
     toggles.removeFromLeft(TOGGLE_GAP);
     mSoloButton.setBounds(toggles);
@@ -194,7 +214,7 @@ void InstrumentStrip::paint(juce::Graphics& g)
     // The meta line sits under the name, each at its font's own height, and runs past the identity
     // row into the gap above the fader.
     auto text_area = identity_row.withTrimmedLeft(nn::metrics::stripTextInset - nn::metrics::stripChipSize)
-                         .withTrimmedRight(2 * TOGGLE_WIDTH + TOGGLE_GAP + 8);
+                         .withTrimmedRight(3 * TOGGLE_WIDTH + 2 * TOGGLE_GAP + 8);
 
     const auto name_font = nn::fonts::instrumentName();
     auto name_area = text_area.removeFromTop(juce::roundToInt(name_font.getHeight()));

@@ -71,6 +71,22 @@ void setAudioLoadDirectory(const juce::File& inDirectory);
 juce::File getMidiExportDirectory();
 void setMidiExportDirectory(const juce::File& inDirectory);
 
+/** Whether this instance listens for Logic Pro Shift+W bridge requests. On by default. */
+bool getLogicBridgeEnabled();
+void setLogicBridgeEnabled(bool inEnabled);
+
+/** Whether audio received via Logic Bridge or ARA auto-starts transcription when a model exists. */
+bool getAutoTranscribeOnImport();
+void setAutoTranscribeOnImport(bool inEnabled);
+
+/** Whether Drag MIDI out / Export MIDI includes only unmuted/soloed instruments. On by default. */
+bool getExportActiveInstrumentsOnly();
+void setExportActiveInstrumentsOnly(bool inEnabled);
+
+/** Whether melodic instruments are written on MIDI channel 1 (drums stay on channel 10). */
+bool getMergeMidiToChannel1();
+void setMergeMidiToChannel1(bool inEnabled);
+
 } // namespace NnGlobalSettings
 
 #endif // NnGlobalSettings_h
